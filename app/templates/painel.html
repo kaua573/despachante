@@ -340,9 +340,11 @@ async function renderizarParcelas(ipvaId) {
         : ''}</td>
       <td id="valor-cel-${p.id}">${fmtMoeda(p.valor)} <button class="btn btn-ghost btn-sm" title="Editar valor" onclick="editarValorParcela(${p.id},${p.valor})">✎</button></td>
       <td>${STATUS_BADGE_PARCELA[p.status] || p.status}</td>
-      <td>${p.pago_em ? fmtData(p.pago_em) : '—'}</td>
+      <td id="quit-cel-${p.id}">${p.pago_em ? fmtData(p.pago_em) : '—'}${p.status === 'pago'
+        ? ` <button class="btn btn-ghost btn-sm" title="Editar data de quitação" onclick="editarQuitacaoParcela(${p.id},'${p.pago_em}')">✎</button>`
+        : ''}</td>
       <td>${p.status !== 'pago'
-        ? `<button class="btn btn-success btn-sm" onclick="quitarParcela(${p.id})">✓ Quitar</button>`
+        ? `<span id="quitar-cel-${p.id}"><button class="btn btn-success btn-sm" onclick="quitarParcela(${p.id})">✓ Quitar</button></span>`
         : '—'}</td>
     </tr>`).join('')}</tbody>
   </table>`;
@@ -419,10 +421,46 @@ async function salvarValorParcela(parcelaId) {
   await renderizarParcelas(parcelasIpvaId);
 }
 
-async function quitarParcela(parcelaId) {
-  const data = await apiFetch(`/api/ipva/parcelas/${parcelaId}/quitar`, { method: 'POST' });
+// Quitar: abre um campo de data (padrão = hoje) para informar quando o cliente pagou.
+function quitarParcela(parcelaId) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  const cel = document.getElementById(`quitar-cel-${parcelaId}`);
+  cel.innerHTML = `<input type="date" id="quit-input-${parcelaId}" value="${hoje}" max="${hoje}" style="width:140px;" title="Data em que o cliente pagou">
+    <button class="btn btn-success btn-sm" title="Confirmar quitação" onclick="confirmarQuitacaoParcela(${parcelaId})">✓</button>
+    <button class="btn btn-ghost btn-sm" title="Cancelar" onclick="renderizarParcelas(parcelasIpvaId)">✕</button>`;
+  document.getElementById(`quit-input-${parcelaId}`).focus();
+}
+
+async function confirmarQuitacaoParcela(parcelaId) {
+  const dataQuitacao = document.getElementById(`quit-input-${parcelaId}`).value;
+  if (!dataQuitacao) { toast('Informe a data de quitação.', 'err'); return; }
+  const data = await apiFetch(`/api/ipva/parcelas/${parcelaId}/quitar`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ data_quitacao: dataQuitacao }),
+  });
   if (!data) return;
   toast('Parcela quitada!');
+  await renderizarParcelas(parcelasIpvaId);
+}
+
+function editarQuitacaoParcela(parcelaId, atual) {
+  const hoje = new Date().toISOString().slice(0, 10);
+  const cel = document.getElementById(`quit-cel-${parcelaId}`);
+  cel.innerHTML = `<input type="date" id="quit-edit-${parcelaId}" value="${atual}" max="${hoje}" style="width:140px;">
+    <button class="btn btn-success btn-sm" title="Salvar" onclick="salvarQuitacaoParcela(${parcelaId})">✓</button>
+    <button class="btn btn-ghost btn-sm" title="Cancelar" onclick="renderizarParcelas(parcelasIpvaId)">✕</button>`;
+  document.getElementById(`quit-edit-${parcelaId}`).focus();
+}
+
+async function salvarQuitacaoParcela(parcelaId) {
+  const valor = document.getElementById(`quit-edit-${parcelaId}`).value;
+  if (!valor) { toast('Informe a data de quitação.', 'err'); return; }
+  const data = await apiFetch(`/api/ipva/parcelas/${parcelaId}/quitacao`, {
+    method: 'PUT', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ data_quitacao: valor }),
+  });
+  if (!data) return;
+  toast('Data de quitação atualizada.');
   await renderizarParcelas(parcelasIpvaId);
 }
 

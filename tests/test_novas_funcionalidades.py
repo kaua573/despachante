@@ -251,3 +251,99 @@ def test_edicao_de_valor_fica_no_log(app, client):
     with app.app_context():
         log = db.session.query(LogAcao).filter_by(acao="editar_valor_parcela_ipva").first()
         assert log is not None
+
+
+# ── 4. Lançamento em lote: modelo na previsão e valor opcional ───────────────
+
+def test_lote_licenciamento_com_modelo_e_valor(client):
+    cid = _cliente(client)
+    v1 = _veiculo(client, cid, "ABC1D23")
+    v2 = _veiculo(client, cid, "DEF4G56")
+    v3 = _veiculo(client, cid, "HIJ7K89")
+
+    prev = client.get("/api/regras-vencimento/previsao?ano=2026").get_json()
+    assert {p["marca_modelo"] for p in prev} == {"Gol"}
+
+    r = client.post("/api/regras-vencimento/lancar-lote", json={"ano": 2026, "itens": [
+        {"veiculo_id": v1, "vencimento": "2026-09-30", "valor": "1234,56"},
+        {"veiculo_id": v2, "vencimento": "2026-09-30", "valor": ""},
+        {"veiculo_id": v3, "vencimento": "2026-09-30", "valor": "abc"},
+    ]}).get_json()
+    assert len(r["criados"]) == 2 and len(r["erros"]) == 1
+    valores = {c["veiculo_id"]: c["valor"] for c in r["criados"]}
+    assert valores[v1] == 1234.56 and valores[v2] is None
+    assert r["erros"][0]["erro"] == "Valor inválido."
+
+
+# ── 5. Data de quitação das parcelas do IPVA ─────────────────────────────────
+
+def test_quitar_parcela_com_data_de_quitacao(client):
+    iid, parcelas = _ipva_parcelado(client, parcelas=2)
+    p1, p2 = parcelas
+    dia = (date.today() - timedelta(days=5)).isoformat()
+
+    r = client.post(f"/api/ipva/parcelas/{p1['id']}/quitar", json={"data_quitacao": dia})
+    assert r.status_code == 200, r.get_json()
+    atual = client.get(f"/api/ipva/{iid}/parcelas").get_json()["parcelas"]
+    assert atual[0]["status"] == "pago" and atual[0]["pago_em"] == dia
+
+    # sem data informada: usa hoje (comportamento anterior)
+    assert client.post(f"/api/ipva/parcelas/{p2['id']}/quitar").status_code == 200
+    atual = client.get(f"/api/ipva/{iid}/parcelas").get_json()["parcelas"]
+    assert atual[1]["pago_em"] == date.today().isoformat()
+
+
+def test_quitar_parcela_rejeita_data_futura_ou_invalida(client):
+    _, parcelas = _ipva_parcelado(client, parcelas=2)
+    pid = parcelas[0]["id"]
+    amanha = (date.today() + timedelta(days=1)).isoformat()
+    assert client.post(f"/api/ipva/parcelas/{pid}/quitar", json={"data_quitacao": amanha}).status_code == 400
+    assert client.post(f"/api/ipva/parcelas/{pid}/quitar", json={"data_quitacao": "xx"}).status_code == 400
+
+
+def test_editar_data_de_quitacao_e_sincroniza_ipva(client, app):
+    iid, parcelas = _ipva_parcelado(client, parcelas=2)
+    d1 = (date.today() - timedelta(days=10)).isoformat()
+    d2 = (date.today() - timedelta(days=3)).isoformat()
+    for p, d in zip(parcelas, (d1, d2)):
+        assert client.post(f"/api/ipva/parcelas/{p['id']}/quitar", json={"data_quitacao": d}).status_code == 200
+
+    from app import db
+    from app.models.ipva import Ipva
+
+    def data_pagamento_ipva():
+        with app.app_context():
+            return db.session.get(Ipva, iid).data_pagamento
+
+    assert data_pagamento_ipva() == d2   # data da última parcela
+
+    corrigida = (date.today() - timedelta(days=1)).isoformat()
+    r = client.put(f"/api/ipva/parcelas/{parcelas[0]['id']}/quitacao", json={"data_quitacao": corrigida})
+    assert r.status_code == 200, r.get_json()
+    atual = client.get(f"/api/ipva/{iid}/parcelas").get_json()["parcelas"]
+    assert atual[0]["pago_em"] == corrigida
+    assert data_pagamento_ipva() == corrigida
+
+
+def test_nao_edita_data_de_quitacao_de_parcela_nao_paga(client):
+    _, parcelas = _ipva_parcelado(client, parcelas=2)
+    dia = (date.today() - timedelta(days=2)).isoformat()
+    r = client.put(f"/api/ipva/parcelas/{parcelas[0]['id']}/quitacao", json={"data_quitacao": dia})
+    assert r.status_code == 400
+
+
+# ── 6. Previsão de vencimentos com vários finais de placa ────────────────────
+
+def test_previsao_filtra_varios_finais_de_placa(client):
+    cid = _cliente(client)
+    _veiculo(client, cid, "ABC1D23")   # final 3
+    _veiculo(client, cid, "DEF4G56")   # final 6
+    _veiculo(client, cid, "HIJ7K89")   # final 9
+
+    def placas(qs):
+        return sorted(p["placa"] for p in client.get(f"/api/regras-vencimento/previsao?ano=2026{qs}").get_json())
+
+    assert placas("") == ["ABC1D23", "DEF4G56", "HIJ7K89"]
+    assert placas("&finais_placa=3,9") == ["ABC1D23", "HIJ7K89"]
+    assert placas("&finais_placa=6") == ["DEF4G56"]
+    assert placas("&final_placa=3") == ["ABC1D23"]          # parâmetro antigo continua valendo

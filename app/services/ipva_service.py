@@ -122,9 +122,24 @@ class IpvaService(TenantService):
         self._s.commit()
         return True, ""
 
-    def quitar_parcela(self, parcela_id: int) -> tuple[bool, str]:
+    @staticmethod
+    def _validar_data_quitacao(texto) -> tuple[Optional[date], str]:
+        """Data de quitação: vazia = hoje; não pode ser futura."""
+        bruto = str(texto or "").strip()
+        if not bruto:
+            return date.today(), ""
+        try:
+            data = date.fromisoformat(bruto)
+        except ValueError:
+            return None, "Data de quitação inválida."
+        if data > date.today():
+            return None, "A data de quitação não pode ser no futuro."
+        return data, ""
+
+    def quitar_parcela(self, parcela_id: int, data_quitacao: Optional[str] = None) -> tuple[bool, str]:
         """
-        Marca uma parcela como paga e registra a data de quitação.
+        Marca uma parcela como paga e registra a data de quitação (dia em que o
+        cliente pagou; se não informada, usa hoje).
         Se todas as parcelas ficarem pagas, sincroniza ipva.pago = True.
         """
         parcela = self._parcela_escopada(parcela_id)
@@ -133,13 +148,41 @@ class IpvaService(TenantService):
         if parcela.status == "pago":
             return False, "Parcela já está quitada."
 
+        data, erro = self._validar_data_quitacao(data_quitacao)
+        if erro:
+            return False, erro
+
         parcela.status = "pago"
-        parcela.pago_em = date.today().isoformat()
+        parcela.pago_em = data.isoformat()
         self._s.flush()
 
         self._sincronizar_status_ipva(parcela.ipva_id)
         self._s.commit()
         return True, ""
+
+    def editar_data_quitacao_parcela(self, parcela_id: int, data_quitacao: str) -> tuple[bool, str, Optional[dict]]:
+        """
+        Corrige a data de quitação de uma parcela já paga.
+        Retorna (ok, mensagem_de_erro, {"de": data_antiga, "para": data_nova}).
+        """
+        parcela = self._parcela_escopada(parcela_id)
+        if not parcela:
+            return False, "Parcela não encontrada.", None
+        if parcela.status != "pago":
+            return False, "Só é possível alterar a data de quitação de uma parcela paga.", None
+        if not str(data_quitacao or "").strip():
+            return False, "Informe a data de quitação.", None
+
+        data, erro = self._validar_data_quitacao(data_quitacao)
+        if erro:
+            return False, erro, None
+
+        antiga = parcela.pago_em
+        parcela.pago_em = data.isoformat()
+        self._s.flush()
+        self._sincronizar_status_ipva(parcela.ipva_id)
+        self._s.commit()
+        return True, "", {"de": antiga, "para": parcela.pago_em}
 
     def editar_vencimento_parcela(self, parcela_id: int, vencimento: str) -> tuple[bool, str, Optional[dict]]:
         """
@@ -292,7 +335,12 @@ class IpvaService(TenantService):
         status = self.status_geral(ipva_id)
         ipva.pago = (status == "quitado")
         if ipva.pago:
-            ipva.data_pagamento = date.today().isoformat()
+            # Data de quitação do IPVA = a da última parcela paga.
+            datas = [
+                p.pago_em for p in self._s.query(IpvaParcela).filter_by(ipva_id=ipva_id)
+                if p.pago_em
+            ]
+            ipva.data_pagamento = max(datas) if datas else date.today().isoformat()
 
     @staticmethod
     def _avancar_meses(data: date, meses: int) -> date:

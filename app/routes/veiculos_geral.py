@@ -143,7 +143,9 @@ def api_previsao():
     ano = request.args.get("ano", type=int)
     cliente_id = request.args.get("cliente_id", type=int)
     especie = request.args.get("especie") or None
-    final_placa = request.args.get("final_placa") or None
+    # Aceita ?final_placa=3 (antigo) e ?finais_placa=3,4,7 (vários).
+    finais = [f.strip() for f in (request.args.get("finais_placa") or "").split(",") if f.strip()]
+    final_placa = finais or request.args.get("final_placa") or None
     apenas_sem_lic = request.args.get("apenas_sem_licenciamento") == "1"
     return jsonify(_svc_regras().previsao(
         ano=ano, cliente_id=cliente_id, especie=especie,
@@ -170,6 +172,8 @@ def api_lancar_lote():
         _log().registrar(
             "lancar_lote_licenciamento", "licenciamento", None,
             {"ano": ano, "quantidade": len(resultado["criados"]),
-             "placas": [c["placa"] for c in resultado["criados"]]},
+             "placas": [c["placa"] for c in resultado["criados"]],
+             "valores": {c["placa"]: c["valor"] for c in resultado["criados"]
+                         if c.get("valor") is not None}},
         )
     return jsonify({"ok": True, **resultado})

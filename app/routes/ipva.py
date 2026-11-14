@@ -54,10 +54,25 @@ def api_gerar_parcelas(ipva_id):
 @login_required
 @requer_permissao("gerenciar_ipva")
 def api_quitar_parcela(parcela_id):
-    ok, msg = _svc().quitar_parcela(parcela_id)
+    dados = request.get_json(silent=True) or {}
+    data_quitacao = dados.get("data_quitacao") or None
+    ok, msg = _svc().quitar_parcela(parcela_id, data_quitacao)
     if not ok:
         return jsonify({"ok": False, "erro": msg}), 400
-    _log().registrar("quitar_parcela_ipva", "ipva_parcela", parcela_id)
+    _log().registrar("quitar_parcela_ipva", "ipva_parcela", parcela_id,
+                     {"data_quitacao": data_quitacao} if data_quitacao else None)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/ipva/parcelas/<int:parcela_id>/quitacao", methods=["PUT"])
+@login_required
+@requer_permissao("gerenciar_ipva")
+def api_editar_data_quitacao_parcela(parcela_id):
+    dados = request.get_json(silent=True) or {}
+    ok, msg, alteracao = _svc().editar_data_quitacao_parcela(parcela_id, dados.get("data_quitacao", ""))
+    if not ok:
+        return jsonify({"ok": False, "erro": msg}), 400
+    _log().registrar("editar_quitacao_parcela_ipva", "ipva_parcela", parcela_id, alteracao)
     return jsonify({"ok": True})
 
 

@@ -107,11 +107,16 @@
           </select>
         </div>
         <div class="field" style="min-width:130px;">
-          <label>Final da placa</label>
-          <select id="p-final">
-            <option value="">Todos</option>
-            {% for n in range(10) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
-          </select>
+          <label>Final da placa <span style="font-weight:400;color:var(--sub);">(um ou mais)</span></label>
+          <div id="p-final-grupo" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            {% for n in range(10) %}
+            <label class="chk-final-item">
+              <input type="checkbox" class="p-final-chk" value="{{ n }}">
+              <span>{{ n }}</span>
+            </label>
+            {% endfor %}
+            <button type="button" class="btn btn-ghost btn-sm" onclick="limparFinaisPrevisao()">Limpar</button>
+          </div>
         </div>
         <label class="check-item" style="align-self:flex-end;padding-bottom:8px;">
           <input type="checkbox" id="p-apenas-sem-lic"> Só sem licenciamento lançado
@@ -202,16 +207,16 @@
 
 <!-- Modal de confirmação do lote -->
 <div class="modal-overlay" id="modal-lote">
-  <div class="modal" style="max-width:640px;">
+  <div class="modal" style="max-width:820px;">
     <div class="modal-header"><h3>Confirmar lançamento em lote</h3></div>
     <div class="modal-body">
       <p style="color:var(--sub);font-size:13px;">
-        Revise a data de vencimento de cada veículo antes de confirmar — nada é salvo até você clicar em "Confirmar".
+        Revise a data de vencimento e, se quiser, informe o valor de cada veículo antes de confirmar — nada é salvo até você clicar em "Confirmar".
         Veículos que já têm licenciamento lançado no ano não aparecem aqui.
       </p>
       <div class="tabela-wrap">
         <table>
-          <thead><tr><th>Placa</th><th>Cliente</th><th>Vencimento</th></tr></thead>
+          <thead><tr><th>Placa</th><th>Modelo</th><th>Cliente</th><th>Vencimento</th><th>Valor (R$)</th></tr></thead>
           <tbody id="tbody-lote"></tbody>
         </table>
       </div>
@@ -357,16 +362,21 @@ async function carregarClientesOpcoesPrevisao() {
     lista.map(c => `<option value="${c.id}">${escapeHtml(c.nome)}</option>`).join('');
 }
 
+function limparFinaisPrevisao() {
+  document.querySelectorAll('.p-final-chk').forEach(c => { c.checked = false; });
+  carregarPrevisao();
+}
+
 async function carregarPrevisao() {
   const params = new URLSearchParams();
   const ano = document.getElementById('p-ano').value;
   params.set('ano', ano);
   const cliente = document.getElementById('p-cliente').value;
   const especie = document.getElementById('p-especie').value;
-  const final = document.getElementById('p-final').value;
+  const finais = Array.from(document.querySelectorAll('.p-final-chk:checked')).map(c => c.value);
   if (cliente) params.set('cliente_id', cliente);
   if (especie) params.set('especie', especie);
-  if (final !== '') params.set('final_placa', final);
+  if (finais.length) params.set('finais_placa', finais.join(','));
   if (document.getElementById('p-apenas-sem-lic').checked) params.set('apenas_sem_licenciamento', '1');
 
   const lista = await apiFetch(`/api/regras-vencimento/previsao?${params.toString()}`);
@@ -517,8 +527,10 @@ function abrirResumoLote() {
   document.getElementById('tbody-lote').innerHTML = marcados.map((v) => `
     <tr data-vid="${v.veiculo_id}">
       <td><span class="chip-placa">${escapeHtml(v.placa)}</span></td>
+      <td>${escapeHtml(v.marca_modelo || '—')}</td>
       <td>${escapeHtml(v.cliente_nome)}</td>
       <td><input type="date" class="lote-data" data-vid="${v.veiculo_id}" value="${v.vencimento_previsto}"></td>
+      <td><input type="number" class="lote-valor" step="0.01" min="0" placeholder="0,00" style="width:110px;"></td>
     </tr>`).join('');
   document.getElementById('modal-lote').classList.add('open');
 }
@@ -529,6 +541,7 @@ async function confirmarLote() {
   const itens = Array.from(document.querySelectorAll('#tbody-lote tr')).map(tr => ({
     veiculo_id: parseInt(tr.dataset.vid, 10),
     vencimento: tr.querySelector('.lote-data').value,
+    valor: tr.querySelector('.lote-valor').value,
   }));
   const ano = parseInt(document.getElementById('p-ano').value, 10);
   const resp = await apiFetch('/api/regras-vencimento/lancar-lote', {

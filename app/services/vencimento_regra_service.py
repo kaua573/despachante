@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import calendar
 from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -147,9 +148,16 @@ class VencimentoRegraService(TenantService):
         ano: Optional[int] = None,
         cliente_id: Optional[int] = None,
         especie: Optional[str] = None,
-        final_placa: Optional[str] = None,
+        final_placa: Optional[str | list[str]] = None,
         apenas_sem_licenciamento: bool = False,
     ) -> list[dict]:
+        # `final_placa` aceita um único final ("3") ou vários (["3", "4"]).
+        if final_placa is None or final_placa == "":
+            finais_filtro: set[str] = set()
+        elif isinstance(final_placa, str):
+            finais_filtro = {final_placa}
+        else:
+            finais_filtro = {str(f) for f in final_placa if str(f) != ""}
         ano = ano or date.today().year
         regras = {(r.final_placa, r.especie): r for r in self.listar_regras() if r.ativo}
 
@@ -174,7 +182,7 @@ class VencimentoRegraService(TenantService):
         resultado = []
         for v, c in q.order_by(Cliente.nome, Veiculo.placa).all():
             final = final_da_placa(v.placa)
-            if final_placa and final != final_placa:
+            if finais_filtro and final not in finais_filtro:
                 continue
             regra = regras.get((final, v.especie)) if final else None
             ja_lancado = v.id in licenciados
@@ -183,6 +191,7 @@ class VencimentoRegraService(TenantService):
             resultado.append({
                 "veiculo_id": v.id,
                 "placa": v.placa,
+                "marca_modelo": v.marca_modelo or "",
                 "final_placa": final,
                 "especie": v.especie,
                 "cliente_id": c.id,
@@ -194,6 +203,20 @@ class VencimentoRegraService(TenantService):
         return resultado
 
     # ── Lançamento em lote (com supervisão manual) ───────────────────────────
+
+    @staticmethod
+    def _parse_valor(bruto) -> tuple[Optional[Decimal], str]:
+        """Valor opcional no lote. Vazio -> (None, ""). Aceita "123,45" ou "123.45"."""
+        texto = str(bruto if bruto is not None else "").strip().replace(",", ".")
+        if not texto:
+            return None, ""
+        try:
+            valor = Decimal(texto).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError):
+            return None, "Valor inválido."
+        if valor < 0 or valor >= Decimal("100000000"):
+            return None, "Valor fora do limite permitido."
+        return valor, ""
 
     def lancar_lote(self, itens: list[dict], ano: int) -> dict:
         """
@@ -222,16 +245,24 @@ class VencimentoRegraService(TenantService):
                 erros.append({"veiculo_id": vid, "placa": veiculo.placa, "erro": "Data de vencimento não informada."})
                 continue
 
+            valor, erro_valor = self._parse_valor(item.get("valor"))
+            if erro_valor:
+                erros.append({"veiculo_id": vid, "placa": veiculo.placa, "erro": erro_valor})
+                continue
+
             registro = Licenciamento(
                 veiculo_id=vid,
                 ano_referencia=ano,
                 vencimento=venc,
-                valor=item.get("valor") or None,
+                valor=valor,
                 pago=False,
                 observacao=item.get("observacao", "Lançado em lote via regra de final de placa."),
             )
             self._s.add(registro)
-            criados.append({"veiculo_id": vid, "placa": veiculo.placa, "vencimento": venc})
+            criados.append({
+                "veiculo_id": vid, "placa": veiculo.placa, "vencimento": venc,
+                "valor": float(valor) if valor is not None else None,
+            })
 
         self._s.commit()
         return {"criados": criados, "pulados": pulados, "erros": erros}
