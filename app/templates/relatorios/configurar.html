@@ -402,17 +402,36 @@ async function selecionarCliente(id, opts = {}) {
     // Com vários proprietários, o mais útil é separar o relatório por proprietário
     const sel = document.getElementById('cfg-agrupar');
     if (dados.proprietarios.length > 1 && sel.value === 'nenhum') sel.value = 'proprietario';
-    // O nome do cliente se repetiria em todas as linhas: tira a coluna (dá para religar em "Colunas")
-    definirColunaVisivel('cliente_nome', false);
+    // O nome do cliente já aparece no cabeçalho do relatório e se repetiria em todas as linhas:
+    // troca a coluna "Cliente" por "Marca/Modelo" (dá para ajustar em "Colunas")
+    trocarClientePorModelo(true);
   }
   return true;
 }
 
 function limparCliente(focar = false) {
-  if (clienteSel) definirColunaVisivel('cliente_nome', COLUNAS_PADRAO.has('cliente_nome'));
+  if (clienteSel) trocarClientePorModelo(false);
   clienteSel = null; escopo = null; veiculosMarcados = new Set();
   renderEscopo();
   if (focar) inputBusca.focus();
+}
+
+// escolhido=true: esconde "Cliente" e põe "Marca/Modelo" no lugar dela; false: volta ao padrão.
+function trocarClientePorModelo(escolhido) {
+  const cliente = camposAtivos.find(c => c.id === 'cliente_nome');
+  const modelo  = camposAtivos.find(c => c.id === 'marca_modelo');
+  if (cliente) cliente.visivel = escolhido ? false : COLUNAS_PADRAO.has('cliente_nome');
+  if (modelo) {
+    modelo.visivel = escolhido ? true : COLUNAS_PADRAO.has('marca_modelo');
+    // Posição: no lugar de "Cliente" ao escolher; depois de "Proprietário" ao voltar
+    const ancora = camposAtivos.findIndex(c => c.id === (escolhido ? 'cliente_nome' : 'proprietario'));
+    if (ancora >= 0) {
+      camposAtivos.splice(camposAtivos.indexOf(modelo), 1);
+      const pos = camposAtivos.findIndex(c => c.id === (escolhido ? 'cliente_nome' : 'proprietario'));
+      camposAtivos.splice(escolhido ? pos : pos + 1, 0, modelo);
+    }
+  }
+  renderCampos();
 }
 
 function definirColunaVisivel(id, visivel) {
