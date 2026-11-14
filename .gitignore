@@ -20,9 +20,18 @@ app/static/uploads/logo/*
 !app/static/uploads/documentos/.gitkeep
 !app/static/uploads/logo/.gitkeep
 
-# Ambiente
+# Saida do instalador (PyInstaller / Inno Setup): gerada localmente, ~230 MB, nao versionar
+dist/
+build/
+installer_output/
+
+# Ambiente / segredos
 .env
+.env.*
+!.env.example
 env.yaml
+*.pem
+*.key
 
 # Editor / SO
 .vscode/

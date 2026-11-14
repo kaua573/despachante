@@ -13,6 +13,10 @@ app/static/uploads/documentos/*
 !app/static/uploads/documentos/.gitkeep
 app/static/uploads/logo/*
 !app/static/uploads/logo/.gitkeep
-infra/lifecycle.json
-infra/limpar-custos.ps1
-infra/policy.json
+infra/
+dist/
+build/
+installer_output/
+tests/
+.env.*
+*.pem

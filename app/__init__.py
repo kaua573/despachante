@@ -95,11 +95,17 @@ def _registrar_protecoes(app: Flask) -> None:
         h.setdefault("X-Frame-Options", "SAMEORIGIN")
         h.setdefault("Referrer-Policy", "same-origin")
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-        h.setdefault("Content-Security-Policy", "frame-ancestors 'self'; base-uri 'self'; form-action 'self'")
+        h.setdefault("Content-Security-Policy",
+                     "frame-ancestors 'self'; base-uri 'self'; form-action 'self'; object-src 'none'")
         if not app.debug and not app.testing:
             h.setdefault("Strict-Transport-Security", "max-age=31536000")
         if request.path.startswith("/api/"):
             h.setdefault("Cache-Control", "no-store")  # dados de clientes não ficam em cache
+        # Páginas HTML e documentos enviados também têm dados de clientes: sem isso, o botão
+        # "voltar" (ou um PC compartilhado) pode mostrar a página depois do logout.
+        # Arquivos estáticos (CSS, JS, fontes, ícones) continuam com cache normal.
+        if resp.mimetype == "text/html" or request.path.startswith("/static/uploads/documentos/"):
+            h["Cache-Control"] = "no-store"
         return resp
 
 
@@ -116,7 +122,9 @@ def _registrar_helpers_jinja(app: Flask) -> None:
         else:
             svg = svg.replace("<svg ", f'<svg class="{classe}" ', 1)
 
-        svg = re.sub(r'(<svg[^>]*?)\s+fill="(?!none)[^"]*"', r'\1', svg, count=1)
+        # Fill da raiz (ex.: "#000000" dos ícones do SVG Repo) vira currentColor, para o
+        # ícone herdar a cor do texto. Remover o atributo deixava o fill padrão (preto).
+        svg = re.sub(r'(<svg[^>]*?\sfill=")(?!none")[^"]*(")', r'\1currentColor\2', svg, count=1)
         return Markup(svg)
 
     app.jinja_env.globals["icon"] = icon_svg

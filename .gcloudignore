@@ -7,6 +7,10 @@ __pycache__/
 backups/
 .git/
 env.yaml
-infra/lifecycle.json
-infra/limpar-custos.ps1
-infra/policy.json
+infra/
+dist/
+build/
+installer_output/
+tests/
+.env.*
+*.pem

@@ -347,3 +347,36 @@ def test_previsao_filtra_varios_finais_de_placa(client):
     assert placas("&finais_placa=3,9") == ["ABC1D23", "HIJ7K89"]
     assert placas("&finais_placa=6") == ["DEF4G56"]
     assert placas("&final_placa=3") == ["ABC1D23"]          # parâmetro antigo continua valendo
+
+
+# ── 7. Segurança: segredos fora das páginas e cabeçalhos de cache ────────────
+
+def test_segredos_nunca_aparecem_nas_paginas(client, app):
+    """Nenhuma página pode carregar SECRET_KEY, tokens do super-admin ou a URL do banco."""
+    segredos = {
+        "SUPER_ADMIN_TOKEN": "sentinela-token-acesso-123",
+        "SUPER_ADMIN_DELETE_TOKEN": "sentinela-token-exclusao-456",
+    }
+    originais = {k: app.config.get(k) for k in segredos}
+    app.config.update(segredos)
+    try:
+        valores = list(segredos.values()) + [app.config["SECRET_KEY"], os.environ["DATABASE_URL"]]
+        for rota in ("/", "/clientes", "/veiculos", "/relatorios", "/configuracoes", "/pendencias"):
+            r = client.get(rota)
+            assert r.status_code == 200, (rota, r.status_code)
+            corpo = r.get_data(as_text=True)
+            for v in valores:
+                assert v not in corpo, f"segredo vazou em {rota}"
+    finally:
+        app.config.update(originais)
+
+
+def test_cabecalhos_de_cache_e_csp(client):
+    r = client.get("/clientes")
+    assert r.headers["Cache-Control"] == "no-store"
+    assert "object-src 'none'" in r.headers["Content-Security-Policy"]
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+    estatico = client.get("/static/icons/car.svg")
+    assert estatico.status_code == 200
+    assert "no-store" not in estatico.headers.get("Cache-Control", "")
