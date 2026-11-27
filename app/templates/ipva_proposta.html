@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+{% block title %}Proposta de IPVA — {{ cliente.nome }}{% endblock %}
+{% block breadcrumb %}
+  <a href="/clientes">Clientes</a><span class="sep">›</span>
+  <a href="/clientes/{{ cliente.id }}/veiculos">{{ cliente.nome }}</a><span class="sep">›</span><span>Proposta de IPVA</span>
+{% endblock %}
+
+{% block content %}
+<style>
+  .prop-card { margin-bottom:16px; }
+  .prop-card .prop-topo { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:12px 20px; border-bottom:1px solid var(--cinza2); background:var(--cinza1); }
+  .prop-card .prop-topo .info { font-size:13px; color:var(--sub); }
+  .prop-card .prop-topo .info strong { color:var(--texto); font-weight:600; }
+  .prop-card .prop-topo .espaco { flex:1; }
+  .prop-ajuda { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; padding:14px 20px; border-bottom:1px solid var(--cinza2); align-items:end; }
+  .prop-ajuda .field input, .prop-ajuda .field select { padding:6px 8px; }
+  .prop-tab input[type=date], .prop-tab input[type=number] { padding:5px 8px; border:1px solid var(--cinza3); border-radius:6px; background:var(--input-bg); color:var(--input-texto); font-size:13px; max-width:100%; }
+  .prop-tab input[type=number] { width:130px; text-align:right; }
+  .prop-tab td.centro, .prop-tab th.centro { text-align:center; width:64px; }
+  .prop-tab tr.grupo td { background:var(--cinza1); font-weight:600; }
+  .prop-tab tr.parcela td:nth-child(2) { padding-left:28px; color:var(--sub); }
+  .prop-rodape { display:flex; gap:10px; justify-content:flex-end; align-items:center; flex-wrap:wrap; padding:12px 20px; border-top:1px solid var(--cinza2); }
+  .prop-rodape .aviso { flex:1; font-size:12px; color:var(--amarelo); min-width:200px; }
+</style>
+
+<div class="card">
+  <div class="card-header">
+    <h2>{{ icon('file') }} Proposta de IPVA de <em>{{ cliente.nome }}</em></h2>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+      <label for="ano" style="font-size:13px;">Ano</label>
+      <select id="ano" class="select-filtro" onchange="carregar()"></select>
+      <button class="btn btn-success" onclick="baixarPdf()">{{ icon('dowload','icon icon-sm') }} Baixar PDF do cliente</button>
+    </div>
+  </div>
+  <div style="padding:12px 20px;font-size:13px;color:var(--sub);">
+    Preencha as opções de cada veículo (todos os campos são editáveis) e baixe o PDF para enviar ao cliente.
+    Quando ele responder, marque a opção escolhida e confirme: o IPVA é lançado no sistema (à vista ou parcelado).
+    O PDF leva só os veículos que ainda estão sem escolha.
+  </div>
+</div>
+
+<div id="lista" style="margin-top:16px;"></div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CLIENTE_ID = {{ cliente.id }};
+const ANO_ATUAL = {{ ano_atual }};
+const MAX_PARCELAS = 5;
+const ROTULO_OPCAO = { avista_desconto: 'À vista com desconto', avista: 'À vista sem desconto', parcelado: 'Parcelado' };
+let dados = null;
+
+function iniciarAnos() {
+  document.getElementById('ano').innerHTML = [ANO_ATUAL - 1, ANO_ATUAL, ANO_ATUAL + 1]
+    .map(a => `<option value="${a}"${a === ANO_ATUAL ? ' selected' : ''}>${a}</option>`).join('');
+}
+const anoSel = () => parseInt(document.getElementById('ano').value, 10);
+
+async function carregar() {
+  const r = await apiFetch(`/api/clientes/${CLIENTE_ID}/ipva-propostas?ano=${anoSel()}`);
+  if (!r) return;
+  dados = r;
+  render();
+}
+
+function numVal(v) { return (v === null || v === undefined) ? '' : v; }
+
+function linhaParcela(i, parc, trava) {
+  return `<tr class="parcela">
+    <td class="centro"></td>
+    <td>${i + 1}ª parcela</td>
+    <td><input type="date" data-campo="parc-venc" data-i="${i}" value="${escapeHtml(parc ? parc.vencimento : '')}" ${trava}></td>
+    <td><input type="number" step="0.01" min="0" data-campo="parc-valor" data-i="${i}" value="${parc ? numVal(parc.valor) : ''}" ${trava}></td>
+  </tr>`;
+}
+
+function cardVeiculo(it) {
+  const p = it.proposta || {};
+  const escolhida = p.opcao_escolhida || '';
+  const pode = dados.pode_editar;
+  const trava = (!pode || escolhida) ? 'disabled' : '';
+  const radio = (valor) => `<input type="radio" name="op-${it.id}" value="${valor}" ${escolhida === valor ? 'checked' : ''} ${(!pode || escolhida) ? 'disabled' : ''}>`;
+  const parcelas = Array.from({ length: MAX_PARCELAS }, (_, i) => linhaParcela(i, (p.parcelas || [])[i], trava)).join('');
+  const topoEscolha = escolhida
+    ? `<span class="badge badge-pago">Escolhida: ${ROTULO_OPCAO[escolhida]}</span>${pode ? `<button class="btn btn-ghost btn-sm" onclick="desfazer(${p.id})">Desfazer escolha</button>` : ''}`
+    : (it.proposta ? '<span class="badge badge-pendencia-adm">Aguardando escolha</span>' : '<span class="badge badge-inativo">Sem proposta</span>');
+  const aviso = it.ipva_existente
+    ? `<span class="aviso">Este veículo já tem IPVA lançado em ${anoSel()}: a escolha só é confirmada depois de editar ou excluir esse IPVA.</span>`
+    : '<span class="aviso"></span>';
+  const botoes = (pode && !escolhida) ? `
+    <button class="btn btn-primary" onclick="salvarProposta(${it.id})">Salvar proposta</button>
+    <button class="btn btn-success" onclick="confirmarEscolha(${it.id})" ${it.ipva_existente ? 'disabled' : ''}>Confirmar escolha</button>` : '';
+  const ajuda = (pode && !escolhida) ? `
+    <div class="prop-ajuda">
+      <div class="field"><label>IPVA sem desconto (R$)</label><input type="number" step="0.01" min="0" data-campo="ajuda-integral" placeholder="0,00"></div>
+      <div class="field"><label>Desconto (%)</label><input type="number" step="0.01" min="0" max="100" data-campo="ajuda-pct" placeholder="0"></div>
+      <div><button class="btn btn-outline btn-sm" onclick="calcularAvista(${it.id})">Calcular à vista</button></div>
+      <div class="field"><label>Nº de parcelas</label><select data-campo="ajuda-n">${[1,2,3,4,5].map(n => `<option value="${n}"${n === 5 ? ' selected' : ''}>${n}</option>`).join('')}</select></div>
+      <div class="field"><label>1º vencimento</label><input type="date" data-campo="ajuda-primeira"></div>
+      <div><button class="btn btn-outline btn-sm" onclick="preencherParcelas(${it.id})">Preencher parcelas</button></div>
+    </div>` : '';
+  return `
+  <div class="card prop-card" data-vid="${it.id}">
+    <div class="prop-topo">
+      <span class="chip-placa">${escapeHtml(it.placa)}</span>
+      <span class="info"><strong>${escapeHtml(it.marca_modelo) || '—'}</strong> · RENAVAM <span style="font-family:monospace;">${escapeHtml(it.renavam) || '—'}</span></span>
+      <span class="espaco"></span>
+      ${topoEscolha}
+    </div>
+    ${ajuda}
+    <div class="tabela-wrap">
+      <table class="prop-tab">
+        <thead><tr><th class="centro">Escolha</th><th>Modalidade</th><th>Vencimento</th><th>Valor (R$)</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="centro">${radio('avista_desconto')}</td><td>À vista com desconto</td>
+            <td><input type="date" data-campo="venc-desc" value="${escapeHtml(p.vencimento_desconto || '')}" ${trava}></td>
+            <td><input type="number" step="0.01" min="0" data-campo="valor-desc" value="${numVal(p.valor_desconto)}" ${trava}></td>
+          </tr>
+          <tr>
+            <td class="centro">${radio('avista')}</td><td>À vista sem desconto</td>
+            <td><input type="date" data-campo="venc-sem" value="${escapeHtml(p.vencimento_sem_desconto || '')}" ${trava}></td>
+            <td><input type="number" step="0.01" min="0" data-campo="valor-sem" value="${numVal(p.valor_sem_desconto)}" ${trava}></td>
+          </tr>
+          <tr class="grupo"><td class="centro">${radio('parcelado')}</td><td colspan="3">Parcelado (até ${MAX_PARCELAS}x)</td></tr>
+          ${parcelas}
+        </tbody>
+      </table>
+    </div>
+    <div class="prop-rodape">${aviso}${botoes}</div>
+  </div>`;
+}
+
+function render() {
+  const el = document.getElementById('lista');
+  if (!dados.itens.length) {
+    el.innerHTML = '<div class="card"><div class="empty-state"><p>Este cliente não tem veículos cadastrados.</p></div></div>';
+    return;
+  }
+  el.innerHTML = dados.itens.map(cardVeiculo).join('');
+}
+
+// ── Leitura/ajudas de um card ────────────────────────────────────────────────
+const card = vid => document.querySelector(`.prop-card[data-vid="${vid}"]`);
+const campo = (c, nome) => c.querySelector(`[data-campo="${nome}"]`);
+
+function lerCard(vid) {
+  const c = card(vid);
+  const parcelas = [];
+  for (let i = 0; i < MAX_PARCELAS; i++) {
+    parcelas.push({
+      vencimento: c.querySelector(`[data-campo="parc-venc"][data-i="${i}"]`).value,
+      valor: c.querySelector(`[data-campo="parc-valor"][data-i="${i}"]`).value,
+    });
+  }
+  return {
+    ano_referencia: anoSel(),
+    valor_desconto: campo(c, 'valor-desc').value, vencimento_desconto: campo(c, 'venc-desc').value,
+    valor_sem_desconto: campo(c, 'valor-sem').value, vencimento_sem_desconto: campo(c, 'venc-sem').value,
+    parcelas,
+  };
+}
+
+function calcularAvista(vid) {
+  const c = card(vid);
+  const integral = parseFloat(campo(c, 'ajuda-integral').value);
+  const pct = parseFloat(campo(c, 'ajuda-pct').value || '0');
+  if (!(integral > 0)) { toast('Informe o valor do IPVA sem desconto.', 'err'); return; }
+  campo(c, 'valor-sem').value = integral.toFixed(2);
+  campo(c, 'valor-desc').value = (integral * (1 - (pct || 0) / 100)).toFixed(2);
+}
+
+function somarMeses(iso, n) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const alvo = new Date(y, m - 1 + n, 1);
+  const ultimo = new Date(alvo.getFullYear(), alvo.getMonth() + 1, 0).getDate();
+  alvo.setDate(Math.min(d, ultimo));
+  const z = x => String(x).padStart(2, '0');
+  return `${alvo.getFullYear()}-${z(alvo.getMonth() + 1)}-${z(alvo.getDate())}`;
+}
+
+function preencherParcelas(vid) {
+  const c = card(vid);
+  const n = parseInt(campo(c, 'ajuda-n').value, 10);
+  const primeira = campo(c, 'ajuda-primeira').value;
+  const base = parseFloat(campo(c, 'ajuda-integral').value) || parseFloat(campo(c, 'valor-sem').value);
+  if (!primeira) { toast('Informe o vencimento da 1ª parcela.', 'err'); return; }
+  if (!(base > 0)) { toast('Informe o valor do IPVA (campo "sem desconto") para dividir.', 'err'); return; }
+  const centavos = Math.round(base * 100);
+  const cada = Math.round(centavos / n);   // igual ao arredondamento do servidor; a última absorve a diferença
+  for (let i = 0; i < MAX_PARCELAS; i++) {
+    const v = c.querySelector(`[data-campo="parc-venc"][data-i="${i}"]`);
+    const val = c.querySelector(`[data-campo="parc-valor"][data-i="${i}"]`);
+    if (i < n) {
+      v.value = somarMeses(primeira, i);
+      val.value = ((i === n - 1 ? centavos - cada * (n - 1) : cada) / 100).toFixed(2);
+    } else { v.value = ''; val.value = ''; }
+  }
+}
+
+// ── Ações ────────────────────────────────────────────────────────────────────
+async function salvarProposta(vid, silencioso = false) {
+  const r = await apiFetch(`/api/veiculos/${vid}/ipva-proposta`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lerCard(vid)),
+  });
+  if (!r) return null;
+  if (!silencioso) { toast('Proposta salva!'); await carregar(); }
+  return r.proposta;
+}
+
+async function confirmarEscolha(vid) {
+  const c = card(vid);
+  const marcada = c.querySelector(`input[name="op-${vid}"]:checked`);
+  if (!marcada) { toast('Marque a opção que o cliente escolheu.', 'err'); return; }
+  const it = dados.itens.find(x => x.id === vid);
+  if (!confirm(`Confirmar "${ROTULO_OPCAO[marcada.value]}" para ${it.placa}? O IPVA ${anoSel()} será lançado no sistema.`)) return;
+  const proposta = await salvarProposta(vid, true);   // grava o que está na tela antes de escolher
+  if (!proposta) return;
+  const r = await apiFetch(`/api/ipva-propostas/${proposta.id}/escolher`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ opcao: marcada.value }),
+  });
+  if (r) toast('Escolha confirmada e IPVA lançado!');
+  carregar();
+}
+
+async function desfazer(pid) {
+  if (!confirm('Desfazer a escolha? O IPVA lançado por ela será removido (só é possível se nada foi pago).')) return;
+  const r = await apiFetch(`/api/ipva-propostas/${pid}/desfazer`, { method: 'POST' });
+  if (r) toast('Escolha desfeita.');
+  carregar();
+}
+
+async function baixarPdf() {
+  const url = `/api/clientes/${CLIENTE_ID}/relatorio?incluir=dados&incluir=proposta_ipva&ano=${anoSel()}`;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) { toast((await res.text()) || 'Não foi possível gerar o PDF.', 'err'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `proposta_ipva_${anoSel()}.pdf`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) { toast('Erro de conexão. Tente novamente.', 'err'); }
+}
+
+iniciarAnos();
+carregar();
+</script>
+{% endblock %}
