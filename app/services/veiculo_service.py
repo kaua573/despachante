@@ -1,12 +1,15 @@
 """
 Serviço de veículos e seus registros associados (IPVA, licenciamento, multas).
 """
+from datetime import date
 from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 
 from app.models.veiculo import Veiculo
 from app.models.ipva import Ipva
+from app.models.ipva_parcela import IpvaParcela
+from app.models.ipva_proposta import IpvaProposta
 from app.models.licenciamento import Licenciamento
 from app.models.multa import Multa
 from app.services.base import TenantService
@@ -152,6 +155,124 @@ class VeiculoService(TenantService):
 
     def excluir_licenciamento(self, lid: int) -> tuple[bool, str]:
         return self._excluir_registro(Licenciamento, lid)
+
+    # ── Visão de vencimentos (tela do cliente) ──────────────────────────────
+
+    @staticmethod
+    def _status_vencimento(vencimento: Optional[str], pago: bool, hoje: date) -> dict:
+        """Status de um vencimento para exibição: pago | vencido | a_vencer | no_prazo | sem_data."""
+        if pago:
+            return {"status": "pago", "dias": None}
+        try:
+            dias = (date.fromisoformat(vencimento or "") - hoje).days
+        except ValueError:
+            return {"status": "sem_data", "dias": None}
+        if dias < 0:
+            return {"status": "vencido", "dias": dias}
+        return {"status": "a_vencer" if dias <= 30 else "no_prazo", "dias": dias}
+
+    def _resumo_ipva(self, ipva: Optional[Ipva], hoje: date) -> Optional[dict]:
+        if not ipva:
+            return None
+        parcelas = list(ipva.parcelas) if (ipva.tipo_pagamento or "avista") == "parcelado" else []
+        if not parcelas:
+            return {
+                "id": ipva.id, "parcela_id": None, "parcela": None,
+                "vencimento": ipva.vencimento or "", "pago": bool(ipva.pago),
+                **self._status_vencimento(ipva.vencimento, bool(ipva.pago), hoje),
+            }
+        # Parcelado: mostra a próxima parcela em aberto (ou a última, se tudo foi pago).
+        em_aberto = [p for p in parcelas if p.status != "pago"]
+        alvo = em_aberto[0] if em_aberto else parcelas[-1]
+        pago = not em_aberto
+        return {
+            "id": ipva.id, "parcela_id": alvo.id, "parcela": f"{alvo.numero}/{len(parcelas)}",
+            "vencimento": alvo.vencimento or "", "pago": pago,
+            **self._status_vencimento(alvo.vencimento, pago, hoje),
+        }
+
+    def _resumo_proposta(self, proposta: IpvaProposta, hoje: date) -> dict:
+        """IPVA ainda em proposta (cliente não escolheu): mostra a data do à vista com desconto."""
+        venc = (proposta.vencimento_desconto or proposta.vencimento_sem_desconto
+                or next((p.get("vencimento") for p in proposta.parcelas() if p.get("vencimento")), "") or "")
+        dias = self._status_vencimento(venc, False, hoje)["dias"]
+        return {
+            "id": None, "parcela_id": None, "parcela": None, "proposta_id": proposta.id,
+            "vencimento": venc, "pago": False, "status": "aguardando", "dias": dias,
+        }
+
+    def listar_vencimentos(self, cliente_id: int, ano: int) -> list[dict]:
+        """Um item por veículo do cliente, com o IPVA e o licenciamento do ano `ano`."""
+        veiculos = self.listar_por_cliente(cliente_id)
+        ids = [v.id for v in veiculos]
+        ipvas, licencas, propostas = {}, {}, {}
+        if ids:
+            for r in (self._query_registro_escopada(IpvaProposta)
+                      .filter(IpvaProposta.veiculo_id.in_(ids), IpvaProposta.ano_referencia == ano).all()):
+                propostas[r.veiculo_id] = r
+            for r in (self._query_registro_escopada(Ipva)
+                      .filter(Ipva.veiculo_id.in_(ids), Ipva.ano_referencia == ano)
+                      .order_by(Ipva.id).all()):
+                ipvas[r.veiculo_id] = r
+            for r in (self._query_registro_escopada(Licenciamento)
+                      .filter(Licenciamento.veiculo_id.in_(ids), Licenciamento.ano_referencia == ano)
+                      .order_by(Licenciamento.id).all()):
+                licencas[r.veiculo_id] = r
+        hoje = date.today()
+        itens = []
+        for v in veiculos:
+            lic = licencas.get(v.id)
+            ipva = self._resumo_ipva(ipvas.get(v.id), hoje)
+            if ipva is None and v.id in propostas:
+                ipva = self._resumo_proposta(propostas[v.id], hoje)
+            itens.append({
+                **v.to_dict(),
+                "ipva": ipva,
+                "licenciamento": None if not lic else {
+                    "id": lic.id, "vencimento": lic.vencimento or "", "pago": bool(lic.pago),
+                    **self._status_vencimento(lic.vencimento, bool(lic.pago), hoje),
+                },
+            })
+        return itens
+
+    def atualizar_situacao(self, veiculo_id: int, situacao: str) -> tuple[bool, str]:
+        """Troca só a situação do veículo (edição rápida na tela de vencimentos)."""
+        if situacao not in Veiculo.SITUACOES:
+            return False, "Situação inválida."
+        v = self.obter(veiculo_id)
+        if not v:
+            return False, "Veículo não encontrado."
+        if situacao != "vendido" and self.placa_em_uso(v.placa, ignorar_id=veiculo_id):
+            return False, "Já existe um veículo ativo cadastrado com esta placa."
+        v.situacao = situacao
+        try:
+            self._s.commit()
+        except IntegrityError:
+            self._s.rollback()
+            return False, "Já existe um veículo ativo cadastrado com esta placa."
+        return True, ""
+
+    def editar_vencimento_registro(self, modelo, obj_id: int, vencimento: str) -> tuple[bool, str, Optional[dict]]:
+        """
+        Altera só a data de vencimento de um IPVA à vista ou de um licenciamento
+        ainda não pagos, sem mexer nos demais campos (valor, observação etc.).
+        Retorna (ok, erro, {"de": data_antiga, "para": data_nova}).
+        """
+        obj = self._query_registro_escopada(modelo).filter(modelo.id == obj_id).first()
+        if not obj:
+            return False, "Registro não encontrado.", None
+        if obj.pago:
+            return False, "Registro já quitado: o vencimento não pode ser alterado.", None
+        if modelo is Ipva and (obj.tipo_pagamento or "avista") == "parcelado":
+            return False, "IPVA parcelado: altere o vencimento da parcela.", None
+        try:
+            nova = date.fromisoformat(str(vencimento or "").strip())
+        except ValueError:
+            return False, "Data de vencimento inválida.", None
+        antiga = obj.vencimento
+        obj.vencimento = nova.isoformat()
+        self._s.commit()
+        return True, "", {"de": antiga, "para": obj.vencimento}
 
     # ── Multas ──────────────────────────────────────────────────────────────
 

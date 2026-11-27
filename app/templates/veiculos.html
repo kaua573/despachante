@@ -12,7 +12,12 @@
 <div class="card">
   <div class="card-header">
     <h2>{{ icon('car') }} Veículos de <em>{{ cliente.nome }}</em></h2>
+    <div class="tab-switch" style="margin:0;">
+      <button type="button" id="aba-cadastro" class="ativo" onclick="mostrarAba('cadastro')">Veículos</button>
+      <button type="button" id="aba-vencimentos" onclick="mostrarAba('vencimentos')">{{ icon('calendar','icon icon-sm') }} Vencimentos</button>
+    </div>
     <div style="display:flex;gap:10px;align-items:center;">
+      <a class="btn btn-outline" href="/clientes/{{ cliente.id }}/ipva-proposta">{{ icon('file','icon icon-sm') }} Proposta de IPVA</a>
       <a class="btn btn-outline" href="/clientes/{{ cliente.id }}/pendencias">{{ icon('warning','icon icon-sm') }} Pendências</a>
       <div class="menu-acoes">
         <button type="button" class="btn btn-outline btn-icon" onclick="toggleMenuAcoes(event,'dropdown-acoes-veiculos')" title="Mais ações">{{ icon('more','icon icon-sm') }}</button>
@@ -23,7 +28,7 @@
         </div>
       </div>
       <input type="file" id="input-importar-veiculos" accept=".xlsx" style="display:none;" onchange="iniciarImportacaoComPreview(this,`/api/clientes/${CLIENTE_ID}/veiculos/pre-importar`,`/api/clientes/${CLIENTE_ID}/veiculos/importar`)">
-      <select id="filtro-situacao" onchange="carregar()" class="select-filtro">
+      <select id="filtro-situacao" onchange="recarregarAtual()" class="select-filtro">
         <option value="">Todas as situações</option>
         <option value="ativo">Ativo</option>
         <option value="pendente">Pendente</option>
@@ -35,7 +40,7 @@
       <button class="btn btn-primary" onclick="abrirModal()">{{ icon('car','icon icon-sm') }} Novo veículo</button>
     </div>
   </div>
-  <div class="tabela-wrap">
+  <div class="tabela-wrap" id="view-cadastro">
     <table>
       <thead><tr>
         <th>Placa</th><th>Marca/Modelo</th><th>Proprietário</th><th>Espécie</th>
@@ -43,6 +48,23 @@
       </tr></thead>
       <tbody id="tbody"></tbody>
     </table>
+  </div>
+
+  <div id="view-vencimentos" style="display:none;">
+    <div style="display:flex;gap:10px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--cinza2);flex-wrap:wrap;">
+      <label for="venc-ano" style="font-size:13px;color:var(--texto);">Ano de referência</label>
+      <select id="venc-ano" class="select-filtro" onchange="carregarVencimentos()"></select>
+      <span style="font-size:12px;color:var(--sub);">Altere a data direto na célula; ela é salva ao escolher.</span>
+    </div>
+    <div class="tabela-wrap">
+      <table>
+        <thead><tr>
+          <th>Placa</th><th>Marca/Modelo</th><th>RENAVAM</th><th>Situação</th>
+          <th>IPVA</th><th>Licenciamento</th>
+        </tr></thead>
+        <tbody id="tbody-venc"></tbody>
+      </table>
+    </div>
   </div>
 </div>
 
@@ -304,6 +326,137 @@ async function excluir(id, placa) {
   });
 }
 
-carregar();
+// ── Aba "Vencimentos" ────────────────────────────────────────────────────────
+let vencCache = null;
+let abaAtual = 'cadastro';
+const VENC_BADGE = {
+  pago:     ['badge-pago',     () => 'Pago'],
+  vencido:  ['badge-vencido',  d => `Venceu há ${Math.abs(d)}d`],
+  a_vencer: ['badge-pendente', d => d === 0 ? 'Vence hoje' : `Vence em ${d}d`],
+  no_prazo: ['badge-a-vencer', d => `Em ${d}d`],
+  sem_data: ['badge-inativo',  () => 'Sem data'],
+  aguardando: ['badge-pendencia-adm', () => 'Aguardando escolha'],
+};
+const SITUACOES_INATIVAS = ['desativado', 'baixado', 'vendido'];
+const SITUACAO_OPCOES = [
+  ['ativo','Ativo'], ['pendente','Pendente'], ['pendencia_adm','Pendência adm.'],
+  ['desativado','Desativado'], ['baixado','Baixado'], ['vendido','Vendido'],
+];
+
+function mostrarAba(nome) {
+  abaAtual = nome;
+  document.getElementById('view-cadastro').style.display = nome === 'cadastro' ? '' : 'none';
+  document.getElementById('view-vencimentos').style.display = nome === 'vencimentos' ? '' : 'none';
+  document.getElementById('aba-cadastro').classList.toggle('ativo', nome === 'cadastro');
+  document.getElementById('aba-vencimentos').classList.toggle('ativo', nome === 'vencimentos');
+  try { localStorage.setItem('aba-cliente-veiculos', nome); } catch (e) {}
+  if (nome === 'vencimentos') carregarVencimentos(); else carregar();
+}
+
+function recarregarAtual() {
+  if (abaAtual === 'vencimentos') renderVencimentos(); else carregar();
+}
+
+function iniciarAnosVencimento() {
+  const sel = document.getElementById('venc-ano');
+  const atual = new Date().getFullYear();
+  sel.innerHTML = [atual - 1, atual, atual + 1].map(a => `<option value="${a}"${a === atual ? ' selected' : ''}>${a}</option>`).join('');
+}
+
+async function carregarVencimentos() {
+  const ano = document.getElementById('venc-ano').value;
+  const dados = await apiFetch(`/api/clientes/${CLIENTE_ID}/vencimentos?ano=${ano}`);
+  if (!dados) return;
+  vencCache = dados;
+  renderVencimentos();
+}
+
+function celulaVencimento(item, tipo, perm) {
+  // tipo: 'ipva' | 'licenciamento'
+  const reg = item[tipo];
+  const rotulo = tipo === 'ipva' ? 'IPVA' : 'Licenciamento';
+  if (!reg) {
+    if (!perm.editar) return '<span style="color:var(--sub);">—</span>';
+    return `<input type="date" class="select-filtro" style="padding:4px 6px;" title="Lançar ${rotulo} ${vencCache.ano} com este vencimento"
+              onchange="criarVencimento('${tipo}', ${item.id}, this.value)">
+            <span style="font-size:11px;color:var(--sub);">sem lançamento</span>`;
+  }
+  const [cls, texto] = VENC_BADGE[reg.status] || VENC_BADGE.sem_data;
+  const bloqueado = reg.pago || !perm.editar;
+  const titulo = reg.proposta_id ? ' title="Proposta de IPVA: esta é a data do à vista com desconto"' : '';
+  const parcela = reg.parcela ? `<span style="font-size:11px;color:var(--sub);" title="Próxima parcela em aberto">parc. ${escapeHtml(reg.parcela)}</span>` : '';
+  return `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+    <input type="date" class="select-filtro" style="padding:4px 6px;"${titulo} value="${escapeHtml(reg.vencimento)}" ${bloqueado ? 'disabled' : ''}
+           onchange="salvarVencimento('${tipo}', ${reg.id}, ${reg.parcela_id || 'null'}, this.value, ${reg.proposta_id || 'null'})">
+    <span class="badge ${cls}">${texto(reg.dias)}</span>${parcela}
+  </div>`;
+}
+
+function renderVencimentos() {
+  if (!vencCache) return;
+  const filtro = document.getElementById('filtro-situacao').value;
+  const itens = filtro ? vencCache.itens.filter(v => v.situacao === filtro) : vencCache.itens;
+  const tbody = document.getElementById('tbody-venc');
+  if (!itens.length) {
+    tbody.innerHTML = `<tr><td colspan="6"><div class="empty-state"><p>${vencCache.itens.length ? 'Nenhum veículo com esse filtro de situação.' : 'Nenhum veículo cadastrado ainda.'}</p></div></td></tr>`;
+    return;
+  }
+  const permIpva = { editar: vencCache.editar_ipva };
+  const permLic = { editar: vencCache.editar_licenciamento };
+  tbody.innerHTML = itens.map(v => `
+    <tr style="${SITUACOES_INATIVAS.includes(v.situacao) ? 'opacity:.6;' : ''}">
+      <td><span class="chip-placa">${escapeHtml(v.placa)}</span></td>
+      <td>${escapeHtml(v.marca_modelo) || '—'}</td>
+      <td style="font-family:monospace;font-size:13px;">${escapeHtml(v.renavam) || '—'}</td>
+      <td>
+        <select class="select-filtro" style="padding:4px 6px;" ${vencCache.editar_situacao ? '' : 'disabled'}
+                onchange="salvarSituacao(${v.id}, this)">
+          ${SITUACAO_OPCOES.map(([val, nome]) => `<option value="${val}"${v.situacao === val ? ' selected' : ''}>${nome}</option>`).join('')}
+        </select>
+      </td>
+      <td>${vencCache.ver_ipva ? celulaVencimento(v, 'ipva', permIpva) : '—'}</td>
+      <td>${vencCache.ver_licenciamento ? celulaVencimento(v, 'licenciamento', permLic) : '—'}</td>
+    </tr>
+  `).join('');
+}
+
+async function salvarVencimento(tipo, id, parcelaId, valor, propostaId) {
+  if (!valor) { carregarVencimentos(); return; }
+  const url = propostaId ? `/api/ipva-propostas/${propostaId}/vencimento` : parcelaId ? `/api/ipva/parcelas/${parcelaId}/vencimento`
+            : tipo === 'ipva' ? `/api/ipva/${id}/vencimento`
+            : `/api/licenciamento/${id}/vencimento`;
+  const data = await apiFetch(url, {
+    method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ vencimento: valor }),
+  });
+  if (data) toast('Vencimento atualizado!');
+  carregarVencimentos();
+}
+
+async function criarVencimento(tipo, veiculoId, valor) {
+  if (!valor) return;
+  const data = await apiFetch(tipo === 'ipva' ? '/api/ipva' : '/api/licenciamento', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ veiculo_id: veiculoId, ano_referencia: vencCache.ano, vencimento: valor }),
+  });
+  if (data) toast(`${tipo === 'ipva' ? 'IPVA' : 'Licenciamento'} lançado!`);
+  carregarVencimentos();
+}
+
+async function salvarSituacao(veiculoId, el) {
+  const item = vencCache.itens.find(v => v.id === veiculoId);
+  const anterior = item.situacao;
+  const data = await apiFetch(`/api/veiculos/${veiculoId}/situacao`, {
+    method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ situacao: el.value }),
+  });
+  if (!data) { el.value = anterior; return; }
+  item.situacao = el.value;
+  toast('Situação atualizada!');
+  renderVencimentos();
+}
+
+iniciarAnosVencimento();
+let abaInicial = 'cadastro';
+try { abaInicial = location.hash === '#vencimentos' ? 'vencimentos' : (localStorage.getItem('aba-cliente-veiculos') || 'cadastro'); } catch (e) {}
+mostrarAba(abaInicial === 'vencimentos' ? 'vencimentos' : 'cadastro');
 </script>
 {% endblock %}

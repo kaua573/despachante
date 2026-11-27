@@ -24,15 +24,17 @@ class PdfClienteService:
     def __init__(self, session: Session, logo_dir: str, escritorio_id: int) -> None:
         self._session = session
         self._logo_dir = logo_dir
+        self._escritorio_id = escritorio_id
         self._cfg = ConfiguracaoService(session, escritorio_id)
 
-    def gerar(self, cliente_id: int, incluir: list[str]) -> tuple[Optional[bytes], str]:
+    def gerar(self, cliente_id: int, incluir: list[str], ano: Optional[int] = None) -> tuple[Optional[bytes], str]:
         """
         Gera PDF do relatório do cliente.
         Retorna (bytes_pdf, nome_arquivo) ou (None, mensagem_erro).
         """
         cliente = self._session.get(Cliente, cliente_id)
-        if not cliente:
+        # Cliente de outro escritório é tratado como inexistente.
+        if not cliente or cliente.escritorio_id != self._escritorio_id:
             return None, "Cliente não encontrado."
 
         veics = (
@@ -50,11 +52,20 @@ class PdfClienteService:
                 "lic_list": sorted(v.licenciamentos, key=lambda x: x.ano_referencia, reverse=True),
             })
 
-        pdf_bytes = self._montar_pdf(cliente, dados_veics, incluir)
-        nome_arquivo = f"relatorio_{cliente.nome.replace(' ', '_')}.pdf"
+        propostas = []
+        if "proposta_ipva" in incluir:
+            from app.services.ipva_proposta_service import IpvaPropostaService
+            ano = ano or date.today().year
+            propostas = IpvaPropostaService(self._session, self._escritorio_id).pendentes_para_pdf(cliente_id, ano)
+            if not propostas:
+                return None, f"Nenhuma proposta de IPVA pendente de escolha em {ano} para este cliente."
+        self._ano_proposta = ano
+        pdf_bytes = self._montar_pdf(cliente, dados_veics, incluir, propostas)
+        prefixo = "proposta_ipva" if "proposta_ipva" in incluir and len(incluir) <= 2 else "relatorio"
+        nome_arquivo = f"{prefixo}_{cliente.nome.replace(' ', '_')}.pdf"
         return pdf_bytes, nome_arquivo
 
-    def _montar_pdf(self, cliente: Cliente, dados_veics: list, incluir: list[str]) -> bytes:
+    def _montar_pdf(self, cliente: Cliente, dados_veics: list, incluir: list[str], propostas: Optional[list] = None) -> bytes:
         from reportlab.lib.pagesizes import A4
         from reportlab.lib import colors
         from reportlab.lib.units import cm
@@ -123,7 +134,8 @@ class PdfClienteService:
         story.append(Spacer(1, 8))
 
         data_geracao = datetime.now().strftime("%d/%m/%Y %H:%M")
-        story.append(barra_secao("Relatório do Cliente", data_geracao))
+        so_proposta = "proposta_ipva" in incluir and not any(x in incluir for x in ("veiculos", "ipva", "licenciamento"))
+        story.append(barra_secao("Proposta de IPVA" if so_proposta else "Relatório do Cliente", data_geracao))
         story.append(Spacer(1, 10))
 
         def fmt_data(d):
@@ -254,12 +266,67 @@ class PdfClienteService:
                 bloco.append(Spacer(1, 4))
             return bloco
 
+        def bloco_proposta_ipva():
+            """Proposta de IPVA (opção à parte): mesmo visual das demais seções."""
+            bloco = []
+            if not propostas:
+                return bloco
+            ano = self._ano_proposta
+            bloco.append(barra_secao(f"Proposta de IPVA {ano}"))
+            bloco.append(Spacer(1, 4))
+            bloco.append(Paragraph(
+                "Escolha uma das opções abaixo para cada veículo e nos informe.", sMini))
+            bloco.append(Spacer(1, 8))
+            for item in propostas:
+                p = item["proposta"]
+                especie_txt = ESPECIE_LABEL.get(item.get("especie") or "", item.get("especie") or "")
+                bloco.append(barra_secao(f"Veículo — {item['placa']}", especie_txt))
+                bloco.append(Spacer(1, 4))
+                tdata2 = [
+                    [Paragraph("Marca/Modelo", sLabel), Paragraph(item.get("marca_modelo") or "—", sValor)],
+                    [Paragraph("RENAVAM", sLabel),      Paragraph(item.get("renavam") or "—", sValor)],
+                ]
+                t2 = Table(tdata2, colWidths=["30%", "70%"])
+                t2.setStyle(TableStyle([
+                    ("BOX", (0, 0), (-1, -1), 0.6, CINZA_BORDA),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.4, CINZA_BORDA),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("PADDING", (0, 0), (-1, -1), PAD - 1),
+                ]))
+                bloco.append(t2)
+                bloco.append(Spacer(1, 6))
+
+                linhas = []
+                if p["valor_desconto"] is not None or p["vencimento_desconto"]:
+                    linhas.append(("À vista com desconto", p["vencimento_desconto"], p["valor_desconto"]))
+                if p["valor_sem_desconto"] is not None or p["vencimento_sem_desconto"]:
+                    linhas.append(("À vista sem desconto", p["vencimento_sem_desconto"], p["valor_sem_desconto"]))
+                for parc in p["parcelas"]:
+                    linhas.append((f"{parc['numero']}ª parcela", parc["vencimento"], parc["valor"]))
+                thead = [Paragraph(h, sThead) for h in ("Modalidade", "Vencimento", "Valor")]
+                trows = [thead] + [
+                    [Paragraph(m, sValor), Paragraph(fmt_data(v), sValor), Paragraph(fmt_moeda(val), sValor)]
+                    for m, v, val in linhas
+                ]
+                ti = Table(trows, colWidths=["50%", "25%", "25%"])
+                ti.setStyle(TableStyle([
+                    ("BACKGROUND", (0, 0), (-1, 0), CINZA_BARRA),
+                    ("BOX", (0, 0), (-1, -1), 0.6, CINZA_BORDA),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.4, CINZA_BORDA),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("PADDING", (0, 0), (-1, -1), PAD - 1),
+                ]))
+                bloco.append(ti)
+                bloco.append(Spacer(1, 10))
+            return bloco
+
         story.extend(bloco_dados())
         story.extend(bloco_veiculos())
+        story.extend(bloco_proposta_ipva())
 
         story.append(Spacer(1, 12))
         story.append(Paragraph(
-            f"Relatório emitido pelo {nome_escrit or 'Sistema Despachante'} em {data_geracao}",
+            f"{'Proposta emitida' if so_proposta else 'Relatório emitido'} pelo {nome_escrit or 'Sistema Despachante'} em {data_geracao}",
             sRodape,
         ))
 

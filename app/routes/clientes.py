@@ -148,8 +148,12 @@ def api_deletar_documento(did):
 @requer_permissao("gerar_relatorios")
 def relatorio_cliente_pdf(cid):
     incluir = request.args.getlist("incluir")
+    try:
+        ano = int(request.args.get("ano")) if request.args.get("ano") else None
+    except ValueError:
+        ano = None
     svc = PdfClienteService(db.session, current_app.config["LOGO_DIR"], g.escritorio_id)
-    pdf_bytes, resultado = svc.gerar(cid, incluir)
+    pdf_bytes, resultado = svc.gerar(cid, incluir, ano)
     if pdf_bytes is None:
         return resultado, 404
     import io

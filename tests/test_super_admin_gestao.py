@@ -47,6 +47,7 @@ def _semear_escritorio(db, escritorio_id, sufixo, upload_dir, logo_dir, logo_nom
     from app.models.documento import Documento
     from app.models.ipva import Ipva
     from app.models.ipva_parcela import IpvaParcela
+    from app.models.ipva_proposta import IpvaProposta
     from app.models.licenciamento import Licenciamento
     from app.models.log_acao import LogAcao
     from app.models.multa import Multa
@@ -71,6 +72,7 @@ def _semear_escritorio(db, escritorio_id, sufixo, upload_dir, logo_dir, logo_nom
     open(os.path.join(upload_dir, arquivo_doc), "w").close()
     db.session.add_all([
         IpvaParcela(ipva_id=ip.id, numero=1, valor=10, vencimento="2026-01-10"),
+        IpvaProposta(veiculo_id=v.id, ano_referencia=2027),
         Licenciamento(veiculo_id=v.id, ano_referencia=2026),
         Multa(veiculo_id=v.id),
         Documento(cliente_id=c.id, nome="d", data_documento="2026-01-01", categoria="x", arquivo=arquivo_doc),

@@ -26,6 +26,7 @@ from app.models.documento import Documento
 from app.models.escritorio import Escritorio
 from app.models.ipva import Ipva
 from app.models.ipva_parcela import IpvaParcela
+from app.models.ipva_proposta import IpvaProposta
 from app.models.licenciamento import Licenciamento
 from app.models.log_acao import LogAcao
 from app.models.multa import Multa
@@ -190,6 +191,7 @@ class EscritorioService:
                     ContatoPendencia.cliente_id.in_(ids_clientes)
                     | ContatoPendencia.veiculo_id.in_(ids_veiculos)
                     | ContatoPendencia.marcado_por_id.in_(ids_usuarios))),
+                ("ipva_propostas", delete(IpvaProposta).where(IpvaProposta.veiculo_id.in_(ids_veiculos))),
                 ("ipva_parcelas", delete(IpvaParcela).where(IpvaParcela.ipva_id.in_(ids_ipva))),
                 ("ipva", delete(Ipva).where(Ipva.veiculo_id.in_(ids_veiculos))),
                 ("licenciamentos", delete(Licenciamento).where(Licenciamento.veiculo_id.in_(ids_veiculos))),

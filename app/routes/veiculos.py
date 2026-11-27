@@ -1,8 +1,11 @@
+from datetime import date
 from flask import Blueprint, render_template, request, jsonify, redirect, url_for, send_file, current_app, g
-from flask_login import login_required
+from flask_login import login_required, current_user
 from app import db
 from app.models.cliente import Cliente
 from app.models.veiculo import Veiculo
+from app.models.ipva import Ipva
+from app.models.licenciamento import Licenciamento
 from app.services.auth_service import requer_permissao
 from app.services.log_service import LogService
 from app.services.veiculo_service import VeiculoService
@@ -55,6 +58,77 @@ def api_proprietarios_por_cliente(cid):
 @requer_permissao("visualizar_veiculos")
 def api_listar_veiculos(cid):
     return jsonify([v.to_dict() for v in _svc().listar_por_cliente(cid)])
+
+
+# ── API — Vencimentos do cliente (aba "Vencimentos") ─────────────────────────
+
+@bp.route("/api/clientes/<int:cid>/vencimentos", methods=["GET"])
+@login_required
+@requer_permissao("visualizar_veiculos")
+def api_vencimentos_cliente(cid):
+    cliente = db.session.query(Cliente).filter_by(id=cid, escritorio_id=g.escritorio_id).first()
+    if not cliente:
+        return jsonify({"ok": False, "erro": "Cliente não encontrado."}), 404
+    try:
+        ano = int(request.args.get("ano") or date.today().year)
+    except ValueError:
+        return jsonify({"ok": False, "erro": "Ano inválido."}), 400
+    ver_ipva = current_user.tem_permissao("visualizar_ipva")
+    ver_lic = current_user.tem_permissao("visualizar_licenciamento")
+    itens = _svc().listar_vencimentos(cid, ano)
+    for it in itens:
+        if not ver_ipva:
+            it["ipva"] = None
+        if not ver_lic:
+            it["licenciamento"] = None
+    return jsonify({
+        "ano": ano,
+        "itens": itens,
+        "ver_ipva": ver_ipva,
+        "ver_licenciamento": ver_lic,
+        "editar_ipva": current_user.tem_permissao("gerenciar_ipva"),
+        "editar_licenciamento": current_user.tem_permissao("gerenciar_licenciamento"),
+        "editar_situacao": current_user.tem_permissao("cadastrar_veiculos"),
+    })
+
+
+@bp.route("/api/veiculos/<int:vid>/situacao", methods=["PUT"])
+@login_required
+@requer_permissao("cadastrar_veiculos")
+def api_editar_situacao_veiculo(vid):
+    dados = request.get_json(silent=True) or {}
+    antes = _svc().obter(vid)
+    antes = antes.to_dict() if antes else None
+    ok, msg = _svc().atualizar_situacao(vid, dados.get("situacao", ""))
+    if not ok:
+        return jsonify({"ok": False, "erro": msg}), 400
+    depois = _svc().obter(vid).to_dict()
+    _log().registrar_alteracao("editar_veiculo", "veiculo", vid, antes, depois)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/ipva/<int:iid>/vencimento", methods=["PUT"])
+@login_required
+@requer_permissao("gerenciar_ipva")
+def api_editar_vencimento_ipva(iid):
+    dados = request.get_json(silent=True) or {}
+    ok, msg, alteracao = _svc().editar_vencimento_registro(Ipva, iid, dados.get("vencimento", ""))
+    if not ok:
+        return jsonify({"ok": False, "erro": msg}), 400
+    _log().registrar("editar_vencimento_ipva", "ipva", iid, alteracao)
+    return jsonify({"ok": True})
+
+
+@bp.route("/api/licenciamento/<int:lid>/vencimento", methods=["PUT"])
+@login_required
+@requer_permissao("gerenciar_licenciamento")
+def api_editar_vencimento_licenciamento(lid):
+    dados = request.get_json(silent=True) or {}
+    ok, msg, alteracao = _svc().editar_vencimento_registro(Licenciamento, lid, dados.get("vencimento", ""))
+    if not ok:
+        return jsonify({"ok": False, "erro": msg}), 400
+    _log().registrar("editar_vencimento_licenciamento", "licenciamento", lid, alteracao)
+    return jsonify({"ok": True})
 
 
 @bp.route("/api/veiculos", methods=["POST"])

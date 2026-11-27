@@ -177,6 +177,7 @@
         <label class="check-item"><input type="checkbox" id="pdf-veiculos" checked> Informações dos veículos</label>
         <label class="check-item"><input type="checkbox" id="pdf-ipva" checked> IPVA</label>
         <label class="check-item"><input type="checkbox" id="pdf-licenciamento" checked> Licenciamento</label>
+        <label class="check-item"><input type="checkbox" id="pdf-proposta-ipva"> Proposta de IPVA (opções para o cliente escolher)</label>
       </div>
     </div>
     <div class="modal-footer">
@@ -524,8 +525,9 @@
     if (document.getElementById('pdf-veiculos').checked) incluir.push('veiculos');
     if (document.getElementById('pdf-ipva').checked) incluir.push('ipva');
     if (document.getElementById('pdf-licenciamento').checked) incluir.push('licenciamento');
+    if (document.getElementById('pdf-proposta-ipva').checked) incluir.push('proposta_ipva');
     if (!incluir.length) { toast('Selecione ao menos uma opção', 'err'); return; }
-    const params = incluir.map(i => 'incluir=' + i).join('&');
+    const params = incluir.map(i => 'incluir=' + i).join('&') + (incluir.includes('proposta_ipva') ? '&ano=' + new Date().getFullYear() : '');
     window.open(`/api/clientes/${pdfClienteId}/relatorio?${params}`, '_blank');
     fecharModalPdf();
     toast('PDF gerado!');

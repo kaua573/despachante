@@ -47,6 +47,7 @@ class Veiculo(db.Model):
     ipva_list = db.relationship("Ipva", backref="veiculo", lazy=True, cascade="all, delete-orphan")
     licenciamentos = db.relationship("Licenciamento", backref="veiculo", lazy=True, cascade="all, delete-orphan")
     multas = db.relationship("Multa", backref="veiculo", lazy=True, cascade="all, delete-orphan")
+    ipva_propostas = db.relationship("IpvaProposta", backref="veiculo", lazy=True, cascade="all, delete-orphan")
 
     __table_args__ = (
         # Único só ENTRE veículos não vendidos — uma placa não pode estar
