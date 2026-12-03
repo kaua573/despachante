@@ -1,0 +1,57 @@
+diff --git a/app/services/ipva_service.py b/app/services/ipva_service.py
+index 2ec8c6b..1f5f202 100644
+--- a/app/services/ipva_service.py
++++ b/app/services/ipva_service.py
+@@ -202,6 +202,8 @@ class IpvaService(TenantService):
+             nova = date.fromisoformat(str(vencimento or "").strip())
+         except ValueError:
+             return False, "Data de vencimento inválida.", None
++        if not 2000 <= nova.year <= 2100:
++            return False, "Ano do vencimento inválido (use entre 2000 e 2100).", None
+ 
+         antiga = parcela.vencimento
+         parcela.vencimento = nova.isoformat()
+diff --git a/app/services/veiculo_service.py b/app/services/veiculo_service.py
+index 43e70ee..323a6c9 100644
+--- a/app/services/veiculo_service.py
++++ b/app/services/veiculo_service.py
+@@ -269,6 +269,8 @@ class VeiculoService(TenantService):
+             nova = date.fromisoformat(str(vencimento or "").strip())
+         except ValueError:
+             return False, "Data de vencimento inválida.", None
++        if not 2000 <= nova.year <= 2100:
++            return False, "Ano do vencimento inválido (use entre 2000 e 2100).", None
+         antiga = obj.vencimento
+         obj.vencimento = nova.isoformat()
+         self._s.commit()
+diff --git a/app/templates/veiculos.html b/app/templates/veiculos.html
+index 947a07e..331666f 100644
+--- a/app/templates/veiculos.html
++++ b/app/templates/veiculos.html
+@@ -420,8 +420,17 @@ function renderVencimentos() {
+   `).join('');
+ }
+ 
++// O <input type="date"> dispara "change" a cada dígito do ano assim que a data
++// fica válida (0002, 0020, 0202...). Só confirmamos quando o ano está completo,
++// sem salvar nem recarregar a tabela (o que apagava o que o usuário digitava).
++function anoVencimentoValido(valor) {
++  const ano = parseInt(String(valor || '').slice(0, 4), 10);
++  return ano >= 2000 && ano <= 2100;
++}
++
+ async function salvarVencimento(tipo, id, parcelaId, valor, propostaId) {
+   if (!valor) { carregarVencimentos(); return; }
++  if (!anoVencimentoValido(valor)) return;  // ainda digitando o ano
+   const url = propostaId ? `/api/ipva-propostas/${propostaId}/vencimento` : parcelaId ? `/api/ipva/parcelas/${parcelaId}/vencimento`
+             : tipo === 'ipva' ? `/api/ipva/${id}/vencimento`
+             : `/api/licenciamento/${id}/vencimento`;
+@@ -433,7 +442,7 @@ async function salvarVencimento(tipo, id, parcelaId, valor, propostaId) {
+ }
+ 
+ async function criarVencimento(tipo, veiculoId, valor) {
+-  if (!valor) return;
++  if (!valor || !anoVencimentoValido(valor)) return;  // vazio ou ainda digitando o ano
+   const data = await apiFetch(tipo === 'ipva' ? '/api/ipva' : '/api/licenciamento', {
+     method: 'POST', headers: {'Content-Type':'application/json'},
+     body: JSON.stringify({ veiculo_id: veiculoId, ano_referencia: vencCache.ano, vencimento: valor }),

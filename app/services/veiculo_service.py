@@ -269,6 +269,8 @@ class VeiculoService(TenantService):
             nova = date.fromisoformat(str(vencimento or "").strip())
         except ValueError:
             return False, "Data de vencimento inválida.", None
+        if not 2000 <= nova.year <= 2100:
+            return False, "Ano do vencimento inválido (use entre 2000 e 2100).", None
         antiga = obj.vencimento
         obj.vencimento = nova.isoformat()
         self._s.commit()
